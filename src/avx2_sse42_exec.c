@@ -483,6 +483,21 @@ static bool emu_avx2_sse42(v3_cpu_state_t *st, const v3_decoded_insn_t *ins) {
                 case 0xEA: dst.lane[l] = _mm_min_epi16(a.lane[l], b.lane[l]); break;     /* vpminsw */
                 case 0xEE: dst.lane[l] = _mm_max_epi16(a.lane[l], b.lane[l]); break;     /* vpmaxsw */
                 case 0xD5: dst.lane[l] = _mm_mullo_epi16(a.lane[l], b.lane[l]); break;   /* vpmullw */
+                case 0xD8: dst.lane[l] = _mm_subs_epu8(a.lane[l], b.lane[l]); break;     /* vpsubusb */
+                case 0xD9: dst.lane[l] = _mm_subs_epu16(a.lane[l], b.lane[l]); break;    /* vpsubusw */
+                case 0xDC: dst.lane[l] = _mm_adds_epu8(a.lane[l], b.lane[l]); break;     /* vpaddusb */
+                case 0xDD: dst.lane[l] = _mm_adds_epu16(a.lane[l], b.lane[l]); break;    /* vpaddusw */
+                case 0xE0: dst.lane[l] = _mm_avg_epu8(a.lane[l], b.lane[l]); break;      /* vpavgb */
+                case 0xE3: dst.lane[l] = _mm_avg_epu16(a.lane[l], b.lane[l]); break;     /* vpavgw */
+                case 0xE4: dst.lane[l] = _mm_mulhi_epu16(a.lane[l], b.lane[l]); break;   /* vpmulhuw */
+                case 0xE5: dst.lane[l] = _mm_mulhi_epi16(a.lane[l], b.lane[l]); break;   /* vpmulhw */
+                case 0xE8: dst.lane[l] = _mm_subs_epi8(a.lane[l], b.lane[l]); break;     /* vpsubsb */
+                case 0xE9: dst.lane[l] = _mm_subs_epi16(a.lane[l], b.lane[l]); break;    /* vpsubsw */
+                case 0xEC: dst.lane[l] = _mm_adds_epi8(a.lane[l], b.lane[l]); break;     /* vpaddsb */
+                case 0xED: dst.lane[l] = _mm_adds_epi16(a.lane[l], b.lane[l]); break;    /* vpaddsw */
+                case 0xF4: dst.lane[l] = _mm_mul_epu32(a.lane[l], b.lane[l]); break;     /* vpmuludq */
+                case 0xF5: dst.lane[l] = _mm_madd_epi16(a.lane[l], b.lane[l]); break;    /* vpmaddwd */
+                case 0xF6: dst.lane[l] = _mm_sad_epu8(a.lane[l], b.lane[l]); break;      /* vpsadbw */
                 default: return false;
             }
         }
@@ -522,14 +537,41 @@ static bool emu_avx2_sse42(v3_cpu_state_t *st, const v3_decoded_insn_t *ins) {
             return true;
         }
 
+        /* Unary ops (2-operand: dst = reg, src = rm; do NOT read VEX.vvvv): vpabsb/w/d */
+        if (ins->opcode == 0x1C || ins->opcode == 0x1D || ins->opcode == 0x1E) {
+            ymm256_t b, dst = { .lane = { _mm_setzero_si128(), _mm_setzero_si128() } };
+            if (!load_vec_rm(st, ins, vec_bytes, &b)) return false;
+            for (unsigned l = 0; l < lanes; ++l) {
+                if (ins->opcode == 0x1C)      dst.lane[l] = _mm_abs_epi8(b.lane[l]);  /* vpabsb */
+                else if (ins->opcode == 0x1D) dst.lane[l] = _mm_abs_epi16(b.lane[l]); /* vpabsw */
+                else                          dst.lane[l] = _mm_abs_epi32(b.lane[l]); /* vpabsd */
+            }
+            xsave_write_ymm(st, ins->reg, dst, ins->vex_l);
+            st->rip += ins->length;
+            __atomic_fetch_add(&g_stat_avx2, 1, __ATOMIC_RELAXED);
+            return true;
+        }
+
         ymm256_t a = xsave_read_ymm(st, ins->vvvv);
         ymm256_t b, dst = { .lane = { _mm_setzero_si128(), _mm_setzero_si128() } };
         if (!load_vec_rm(st, ins, vec_bytes, &b)) return false;
 
         for (unsigned l = 0; l < lanes; ++l) {
             switch (ins->opcode) {
-                case 0x00: dst.lane[l] = _mm_shuffle_epi8(a.lane[l], b.lane[l]); break; /* vpshufb */
-                case 0x29: dst.lane[l] = _mm_cmpeq_epi64(a.lane[l], b.lane[l]); break;  /* vpcmpeqq */
+                case 0x00: dst.lane[l] = _mm_shuffle_epi8(a.lane[l], b.lane[l]); break;  /* vpshufb */
+                case 0x01: dst.lane[l] = _mm_hadd_epi16(a.lane[l], b.lane[l]); break;    /* vphaddw */
+                case 0x02: dst.lane[l] = _mm_hadd_epi32(a.lane[l], b.lane[l]); break;    /* vphaddd */
+                case 0x03: dst.lane[l] = _mm_hadds_epi16(a.lane[l], b.lane[l]); break;   /* vphaddsw */
+                case 0x04: dst.lane[l] = _mm_maddubs_epi16(a.lane[l], b.lane[l]); break; /* vpmaddubsw */
+                case 0x05: dst.lane[l] = _mm_hsub_epi16(a.lane[l], b.lane[l]); break;    /* vphsubw */
+                case 0x06: dst.lane[l] = _mm_hsub_epi32(a.lane[l], b.lane[l]); break;    /* vphsubd */
+                case 0x07: dst.lane[l] = _mm_hsubs_epi16(a.lane[l], b.lane[l]); break;   /* vphsubsw */
+                case 0x08: dst.lane[l] = _mm_sign_epi8(a.lane[l], b.lane[l]); break;     /* vpsignb */
+                case 0x09: dst.lane[l] = _mm_sign_epi16(a.lane[l], b.lane[l]); break;    /* vpsignw */
+                case 0x0A: dst.lane[l] = _mm_sign_epi32(a.lane[l], b.lane[l]); break;    /* vpsignd */
+                case 0x0B: dst.lane[l] = _mm_mulhrs_epi16(a.lane[l], b.lane[l]); break;  /* vpmulhrsw */
+                case 0x28: dst.lane[l] = _mm_mul_epi32(a.lane[l], b.lane[l]); break;     /* vpmuldq */
+                case 0x29: dst.lane[l] = _mm_cmpeq_epi64(a.lane[l], b.lane[l]); break;   /* vpcmpeqq */
                 case 0x37: dst.lane[l] = _mm_cmpgt_epi64(a.lane[l], b.lane[l]); break;  /* vpcmpgtq (SSE4.2!) */
                 case 0x38: dst.lane[l] = _mm_min_epi8(a.lane[l], b.lane[l]); break;     /* vpminsb */
                 case 0x39: dst.lane[l] = _mm_min_epi32(a.lane[l], b.lane[l]); break;    /* vpminsd */

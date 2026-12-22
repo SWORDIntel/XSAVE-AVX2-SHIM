@@ -131,6 +131,278 @@ static void test_bmi1_bmi2_and_fma3(void) {
     }
 }
 
+static int16_t clamp_i16(int32_t v) {
+    if (v > 32767) return 32767;
+    if (v < -32768) return -32768;
+    return (int16_t)v;
+}
+
+static int8_t clamp_i8(int32_t v) {
+    if (v > 127) return 127;
+    if (v < -128) return -128;
+    return (int8_t)v;
+}
+
+static uint16_t clamp_u16(int32_t v) {
+    if (v > 65535) return 65535;
+    if (v < 0) return 0;
+    return (uint16_t)v;
+}
+
+static uint8_t clamp_u8(int32_t v) {
+    if (v > 255) return 255;
+    if (v < 0) return 0;
+    return (uint8_t)v;
+}
+
+__attribute__((noinline))
+static void test_avx2_m2_2_ops(void) {
+    alignas(32) int8_t sb_a[32];
+    alignas(32) int8_t sb_b[32];
+    alignas(32) uint8_t ub_a[32];
+    alignas(32) uint8_t ub_b[32];
+    alignas(32) int16_t sw_a[16];
+    alignas(32) int16_t sw_b[16];
+    alignas(32) uint16_t uw_a[16];
+    alignas(32) uint16_t uw_b[16];
+    alignas(32) int32_t sd_a[8] = {
+        -2147483647 - 1, -123456, 0, 123456,
+        70000, -50000, 100000, -1
+    };
+    alignas(32) int32_t sd_b[8] = {
+        -1, 30000, 7, -40000,
+        70000, 50000, -3, 2
+    };
+
+    for (int i = 0; i < 32; ++i) {
+        sb_a[i] = (int8_t)((i * 19) - 128);
+        sb_b[i] = (int8_t)(((i % 5) == 0) ? 0 : (((i & 1) ? -1 : 1) * (i * 7 - 50)));
+        ub_a[i] = (uint8_t)(i * 13 + 180);
+        ub_b[i] = (uint8_t)(i * 11 + 90);
+    }
+    sb_a[0] = -128; sb_b[0] = -1;
+    sb_a[1] = 127;  sb_b[1] = 5;
+    sb_a[2] = -120; sb_b[2] = -30;
+    sb_a[3] = 50;   sb_b[3] = 0;
+
+    for (int i = 0; i < 16; ++i) {
+        sw_a[i] = (int16_t)((i * 5123) - 32768);
+        sw_b[i] = (int16_t)(((i & 1) ? -1 : 1) * (i * 4001 + 1000));
+        uw_a[i] = (uint16_t)(i * 4099 + 50000);
+        uw_b[i] = (uint16_t)(i * 3001 + 20000);
+    }
+    sw_a[0] = 32767;  sw_b[0] = -10;
+    sw_a[1] = -32768; sw_b[1] = 10;
+    sw_a[2] = -32768; sw_b[2] = -32768;
+
+    __asm__ volatile("" : "+m"(sb_a), "+m"(sb_b), "+m"(ub_a), "+m"(ub_b),
+                          "+m"(sw_a), "+m"(sw_b), "+m"(uw_a), "+m"(uw_b),
+                          "+m"(sd_a), "+m"(sd_b));
+
+    __m256i vsba = _mm256_load_si256((const __m256i *)sb_a);
+    __m256i vsbb = _mm256_load_si256((const __m256i *)sb_b);
+    __m256i vuba = _mm256_load_si256((const __m256i *)ub_a);
+    __m256i vubb = _mm256_load_si256((const __m256i *)ub_b);
+    __m256i vswa = _mm256_load_si256((const __m256i *)sw_a);
+    __m256i vswb = _mm256_load_si256((const __m256i *)sw_b);
+    __m256i vuwa = _mm256_load_si256((const __m256i *)uw_a);
+    __m256i vuwb = _mm256_load_si256((const __m256i *)uw_b);
+    __m256i vsda = _mm256_load_si256((const __m256i *)sd_a);
+    __m256i vsdb = _mm256_load_si256((const __m256i *)sd_b);
+
+    alignas(32) int8_t out_i8[32];
+    alignas(32) uint8_t out_u8[32];
+    alignas(32) int16_t out_i16[16];
+    alignas(32) uint16_t out_u16[16];
+    alignas(32) int32_t out_i32[8];
+    alignas(32) uint64_t out_u64[4];
+    alignas(32) int64_t out_i64[4];
+
+    /* Map 0F: Saturating add/sub */
+    _mm256_store_si256((__m256i *)out_i8, _mm256_adds_epi8(vsba, vsbb));
+    for (int i = 0; i < 32; ++i)
+        CHECK_EQ_U64("vpaddsb", (uint8_t)out_i8[i], (uint8_t)clamp_i8((int32_t)sb_a[i] + sb_b[i]));
+
+    _mm256_store_si256((__m256i *)out_i16, _mm256_adds_epi16(vswa, vswb));
+    for (int i = 0; i < 16; ++i)
+        CHECK_EQ_U64("vpaddsw", (uint16_t)out_i16[i], (uint16_t)clamp_i16((int32_t)sw_a[i] + sw_b[i]));
+
+    _mm256_store_si256((__m256i *)out_u8, _mm256_adds_epu8(vuba, vubb));
+    for (int i = 0; i < 32; ++i)
+        CHECK_EQ_U64("vpaddusb", out_u8[i], clamp_u8((int32_t)ub_a[i] + ub_b[i]));
+
+    _mm256_store_si256((__m256i *)out_u16, _mm256_adds_epu16(vuwa, vuwb));
+    for (int i = 0; i < 16; ++i)
+        CHECK_EQ_U64("vpaddusw", out_u16[i], clamp_u16((int32_t)uw_a[i] + uw_b[i]));
+
+    _mm256_store_si256((__m256i *)out_i8, _mm256_subs_epi8(vsba, vsbb));
+    for (int i = 0; i < 32; ++i)
+        CHECK_EQ_U64("vpsubsb", (uint8_t)out_i8[i], (uint8_t)clamp_i8((int32_t)sb_a[i] - sb_b[i]));
+
+    _mm256_store_si256((__m256i *)out_i16, _mm256_subs_epi16(vswa, vswb));
+    for (int i = 0; i < 16; ++i)
+        CHECK_EQ_U64("vpsubsw", (uint16_t)out_i16[i], (uint16_t)clamp_i16((int32_t)sw_a[i] - sw_b[i]));
+
+    _mm256_store_si256((__m256i *)out_u8, _mm256_subs_epu8(vuba, vubb));
+    for (int i = 0; i < 32; ++i)
+        CHECK_EQ_U64("vpsubusb", out_u8[i], clamp_u8((int32_t)ub_a[i] - ub_b[i]));
+
+    _mm256_store_si256((__m256i *)out_u16, _mm256_subs_epu16(vuwa, vuwb));
+    for (int i = 0; i < 16; ++i)
+        CHECK_EQ_U64("vpsubusw", out_u16[i], clamp_u16((int32_t)uw_a[i] - uw_b[i]));
+
+    /* Map 0F: Multiplies & dot-products */
+    _mm256_store_si256((__m256i *)out_i16, _mm256_mulhi_epi16(vswa, vswb));
+    for (int i = 0; i < 16; ++i)
+        CHECK_EQ_U64("vpmulhw", (uint16_t)out_i16[i], (uint16_t)(((int32_t)sw_a[i] * sw_b[i]) >> 16));
+
+    _mm256_store_si256((__m256i *)out_u16, _mm256_mulhi_epu16(vuwa, vuwb));
+    for (int i = 0; i < 16; ++i)
+        CHECK_EQ_U64("vpmulhuw", out_u16[i], (uint16_t)(((uint32_t)uw_a[i] * uw_b[i]) >> 16));
+
+    _mm256_store_si256((__m256i *)out_u64, _mm256_mul_epu32(vsda, vsdb));
+    for (int i = 0; i < 4; ++i)
+        CHECK_EQ_U64("vpmuludq", out_u64[i], (uint64_t)(uint32_t)sd_a[2 * i] * (uint32_t)sd_b[2 * i]);
+
+    _mm256_store_si256((__m256i *)out_i32, _mm256_madd_epi16(vswa, vswb));
+    for (int i = 0; i < 8; ++i) {
+        int32_t exp = (int32_t)sw_a[2 * i] * sw_b[2 * i] + (int32_t)sw_a[2 * i + 1] * sw_b[2 * i + 1];
+        CHECK_EQ_U64("vpmaddwd", (uint32_t)out_i32[i], (uint32_t)exp);
+    }
+
+    /* Map 0F: Avg & SAD */
+    _mm256_store_si256((__m256i *)out_u8, _mm256_avg_epu8(vuba, vubb));
+    for (int i = 0; i < 32; ++i)
+        CHECK_EQ_U64("vpavgb", out_u8[i], ((uint32_t)ub_a[i] + ub_b[i] + 1u) >> 1);
+
+    _mm256_store_si256((__m256i *)out_u16, _mm256_avg_epu16(vuwa, vuwb));
+    for (int i = 0; i < 16; ++i)
+        CHECK_EQ_U64("vpavgw", out_u16[i], ((uint32_t)uw_a[i] + uw_b[i] + 1u) >> 1);
+
+    _mm256_store_si256((__m256i *)out_u64, _mm256_sad_epu8(vuba, vubb));
+    for (int q = 0; q < 4; ++q) {
+        uint64_t sum = 0;
+        for (int j = 0; j < 8; ++j) {
+            int diff = (int)ub_a[8 * q + j] - (int)ub_b[8 * q + j];
+            sum += (uint64_t)(diff < 0 ? -diff : diff);
+        }
+        CHECK_EQ_U64("vpsadbw", out_u64[q], sum);
+    }
+
+    /* Map 0F38: Horizontal add/sub */
+    _mm256_store_si256((__m256i *)out_i16, _mm256_hadd_epi16(vswa, vswb));
+    for (int l = 0; l < 2; ++l) {
+        int o = 8 * l;
+        for (int k = 0; k < 4; ++k) {
+            CHECK_EQ_U64("vphaddw.a", (uint16_t)out_i16[o + k], (uint16_t)(sw_a[o + 2 * k] + sw_a[o + 2 * k + 1]));
+            CHECK_EQ_U64("vphaddw.b", (uint16_t)out_i16[o + 4 + k], (uint16_t)(sw_b[o + 2 * k] + sw_b[o + 2 * k + 1]));
+        }
+    }
+
+    _mm256_store_si256((__m256i *)out_i32, _mm256_hadd_epi32(vsda, vsdb));
+    for (int l = 0; l < 2; ++l) {
+        int o = 4 * l;
+        CHECK_EQ_U64("vphaddd[0]", (uint32_t)out_i32[o + 0], (uint32_t)(sd_a[o + 0] + sd_a[o + 1]));
+        CHECK_EQ_U64("vphaddd[1]", (uint32_t)out_i32[o + 1], (uint32_t)(sd_a[o + 2] + sd_a[o + 3]));
+        CHECK_EQ_U64("vphaddd[2]", (uint32_t)out_i32[o + 2], (uint32_t)(sd_b[o + 0] + sd_b[o + 1]));
+        CHECK_EQ_U64("vphaddd[3]", (uint32_t)out_i32[o + 3], (uint32_t)(sd_b[o + 2] + sd_b[o + 3]));
+    }
+
+    _mm256_store_si256((__m256i *)out_i16, _mm256_hadds_epi16(vswa, vswb));
+    for (int l = 0; l < 2; ++l) {
+        int o = 8 * l;
+        for (int k = 0; k < 4; ++k) {
+            CHECK_EQ_U64("vphaddsw.a", (uint16_t)out_i16[o + k],
+                         (uint16_t)clamp_i16((int32_t)sw_a[o + 2 * k] + sw_a[o + 2 * k + 1]));
+            CHECK_EQ_U64("vphaddsw.b", (uint16_t)out_i16[o + 4 + k],
+                         (uint16_t)clamp_i16((int32_t)sw_b[o + 2 * k] + sw_b[o + 2 * k + 1]));
+        }
+    }
+
+    _mm256_store_si256((__m256i *)out_i16, _mm256_hsub_epi16(vswa, vswb));
+    for (int l = 0; l < 2; ++l) {
+        int o = 8 * l;
+        for (int k = 0; k < 4; ++k) {
+            CHECK_EQ_U64("vphsubw.a", (uint16_t)out_i16[o + k], (uint16_t)(sw_a[o + 2 * k] - sw_a[o + 2 * k + 1]));
+            CHECK_EQ_U64("vphsubw.b", (uint16_t)out_i16[o + 4 + k], (uint16_t)(sw_b[o + 2 * k] - sw_b[o + 2 * k + 1]));
+        }
+    }
+
+    _mm256_store_si256((__m256i *)out_i32, _mm256_hsub_epi32(vsda, vsdb));
+    for (int l = 0; l < 2; ++l) {
+        int o = 4 * l;
+        CHECK_EQ_U64("vphsubd[0]", (uint32_t)out_i32[o + 0], (uint32_t)((uint32_t)sd_a[o + 0] - (uint32_t)sd_a[o + 1]));
+        CHECK_EQ_U64("vphsubd[1]", (uint32_t)out_i32[o + 1], (uint32_t)((uint32_t)sd_a[o + 2] - (uint32_t)sd_a[o + 3]));
+        CHECK_EQ_U64("vphsubd[2]", (uint32_t)out_i32[o + 2], (uint32_t)((uint32_t)sd_b[o + 0] - (uint32_t)sd_b[o + 1]));
+        CHECK_EQ_U64("vphsubd[3]", (uint32_t)out_i32[o + 3], (uint32_t)((uint32_t)sd_b[o + 2] - (uint32_t)sd_b[o + 3]));
+    }
+
+    _mm256_store_si256((__m256i *)out_i16, _mm256_hsubs_epi16(vswa, vswb));
+    for (int l = 0; l < 2; ++l) {
+        int o = 8 * l;
+        for (int k = 0; k < 4; ++k) {
+            CHECK_EQ_U64("vphsubsw.a", (uint16_t)out_i16[o + k],
+                         (uint16_t)clamp_i16((int32_t)sw_a[o + 2 * k] - sw_a[o + 2 * k + 1]));
+            CHECK_EQ_U64("vphsubsw.b", (uint16_t)out_i16[o + 4 + k],
+                         (uint16_t)clamp_i16((int32_t)sw_b[o + 2 * k] - sw_b[o + 2 * k + 1]));
+        }
+    }
+
+    /* Map 0F38: Multiply-add / high / wide */
+    _mm256_store_si256((__m256i *)out_i16, _mm256_maddubs_epi16(vuba, vsbb));
+    for (int i = 0; i < 16; ++i) {
+        int32_t v = (int32_t)ub_a[2 * i] * sb_b[2 * i] + (int32_t)ub_a[2 * i + 1] * sb_b[2 * i + 1];
+        CHECK_EQ_U64("vpmaddubsw", (uint16_t)out_i16[i], (uint16_t)clamp_i16(v));
+    }
+
+    _mm256_store_si256((__m256i *)out_i16, _mm256_mulhrs_epi16(vswa, vswb));
+    for (int i = 0; i < 16; ++i) {
+        int16_t exp = (int16_t)((((int64_t)sw_a[i] * sw_b[i]) + 16384) >> 15);
+        CHECK_EQ_U64("vpmulhrsw", (uint16_t)out_i16[i], (uint16_t)exp);
+    }
+
+    _mm256_store_si256((__m256i *)out_i64, _mm256_mul_epi32(vsda, vsdb));
+    for (int i = 0; i < 4; ++i)
+        CHECK_EQ_U64("vpmuldq", (uint64_t)out_i64[i], (uint64_t)((int64_t)sd_a[2 * i] * (int64_t)sd_b[2 * i]));
+
+    /* Map 0F38: Sign & Abs */
+    _mm256_store_si256((__m256i *)out_i8, _mm256_sign_epi8(vsba, vsbb));
+    for (int i = 0; i < 32; ++i) {
+        int8_t exp = (sb_b[i] < 0) ? (int8_t)(0u - (uint8_t)sb_a[i]) : (sb_b[i] == 0 ? 0 : sb_a[i]);
+        CHECK_EQ_U64("vpsignb", (uint8_t)out_i8[i], (uint8_t)exp);
+    }
+
+    _mm256_store_si256((__m256i *)out_i16, _mm256_sign_epi16(vswa, vswb));
+    for (int i = 0; i < 16; ++i) {
+        int16_t exp = (sw_b[i] < 0) ? (int16_t)(0u - (uint16_t)sw_a[i]) : (sw_b[i] == 0 ? 0 : sw_a[i]);
+        CHECK_EQ_U64("vpsignw", (uint16_t)out_i16[i], (uint16_t)exp);
+    }
+
+    _mm256_store_si256((__m256i *)out_i32, _mm256_sign_epi32(vsda, vsdb));
+    for (int i = 0; i < 8; ++i) {
+        int32_t exp = (sd_b[i] < 0) ? (int32_t)(0u - (uint32_t)sd_a[i]) : (sd_b[i] == 0 ? 0 : sd_a[i]);
+        CHECK_EQ_U64("vpsignd", (uint32_t)out_i32[i], (uint32_t)exp);
+    }
+
+    _mm256_store_si256((__m256i *)out_i8, _mm256_abs_epi8(vsba));
+    for (int i = 0; i < 32; ++i) {
+        uint8_t x = (uint8_t)sb_a[i];
+        CHECK_EQ_U64("vpabsb", (uint8_t)out_i8[i], (sb_a[i] < 0) ? (uint8_t)(0u - x) : x);
+    }
+
+    _mm256_store_si256((__m256i *)out_i16, _mm256_abs_epi16(vswa));
+    for (int i = 0; i < 16; ++i) {
+        uint16_t x = (uint16_t)sw_a[i];
+        CHECK_EQ_U64("vpabsw", (uint16_t)out_i16[i], (sw_a[i] < 0) ? (uint16_t)(0u - x) : x);
+    }
+
+    _mm256_store_si256((__m256i *)out_i32, _mm256_abs_epi32(vsda));
+    for (int i = 0; i < 8; ++i) {
+        uint32_t x = (uint32_t)sd_a[i];
+        CHECK_EQ_U64("vpabsd", (uint32_t)out_i32[i], (sd_a[i] < 0) ? (0u - x) : x);
+    }
+}
+
 int main(int argc, char **argv) {
     bool check_cpuid = true;
     if (argc > 1 && strcmp(argv[1], "--no-cpuid-check") == 0) {
@@ -149,6 +421,7 @@ int main(int argc, char **argv) {
     }
 
     test_avx2_integer_and_sse42_cmpgtq();
+    test_avx2_m2_2_ops();
     test_avx2_cross_lane_permutes_and_broadcast();
     test_bmi1_bmi2_and_fma3();
 

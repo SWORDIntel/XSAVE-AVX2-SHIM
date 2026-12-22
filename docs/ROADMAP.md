@@ -56,23 +56,24 @@ Implement every remaining instruction in the Intel AVX2 specification so any com
 - [ ] **Alignment checking**: enforce `#GP(0)` (`SIGSEGV`) on unaligned memory operands ONLY where architecturally required (legacy non-VEX SSE; note VEX-encoded memory operands allow unaligned access except explicit `vmovdqa`/`vmovaps`/`vmovapd`!).
 
 ### M2.2 — Saturating, Horizontal, Multiply-Add & SAD Integer Ops (2×128-bit `SSE4.2`)
-- [ ] **Saturating add/sub (`0F`)**:
+- [x] **Saturating add/sub (`0F`)**:
   - `vpaddsb` (`0xEC` → `_mm_adds_epi8`), `vpaddsw` (`0xED` → `_mm_adds_epi16`)
   - `vpaddusb` (`0xDC` → `_mm_adds_epu8`), `vpaddusw` (`0xDD` → `_mm_adds_epu16`)
   - `vpsubsb` (`0xE8` → `_mm_subs_epi8`), `vpsubsw` (`0xE9` → `_mm_subs_epi16`)
   - `vpsubusb` (`0xD8` → `_mm_subs_epu8`), `vpsubusw` (`0xD9` → `_mm_subs_epu16`)
-- [ ] **In-lane horizontal add/sub (`0F 38`, SSSE3 256-bit promotions)**:
+- [x] **In-lane horizontal add/sub (`0F 38`, SSSE3 256-bit promotions)**:
   - `vphaddw` (`0x01` → `_mm_hadd_epi16`), `vphaddd` (`0x02` → `_mm_hadd_epi32`), `vphaddsw` (`0x03` → `_mm_hadds_epi16`)
   - `vphsubw` (`0x05` → `_mm_hsub_epi16`), `vphsubd` (`0x06` → `_mm_hsub_epi32`), `vphsubsw` (`0x07` → `_mm_hsubs_epi16`)
-- [ ] **Wide / high / Q15 multiplies & dot-products**:
+- [x] **Wide / high / Q15 multiplies & dot-products**:
   - `vpmulhuw` (`0F E4` → `_mm_mulhi_epu16`), `vpmulhw` (`0F E5` → `_mm_mulhi_epi16`), `vpmulhrsw` (`0F38 0B` → `_mm_mulhrs_epi16`)
   - `vpmuludq` (`0F F4` → `_mm_mul_epu32`), `vpmuldq` (`0F38 28` → `_mm_mul_epi32`)
   - `vpmaddwd` (`0F F5` → `_mm_madd_epi16`), `vpmaddubsw` (`0F38 04` → `_mm_maddubs_epi16`)
-- [ ] **Average, sign, abs & sum-of-absolute-differences**:
+- [x] **Average, sign, abs & sum-of-absolute-differences**:
   - `vpavgb` (`0F E0` → `_mm_avg_epu8`), `vpavgw` (`0F E3` → `_mm_avg_epu16`)
   - `vpsignb/w/d` (`0F38 08/09/0A` → `_mm_sign_epi8/16/32`)
   - `vpabsb/w/d` (`0F38 1C/1D/1E` → `_mm_abs_epi8/16/32`)
-  - `vpsadbw` (`0F F6` → `_mm_sad_epu8`), `vmpsadbw` (`0F3A 42 ib` → `_mm_mpsadbw_epu8` per 128-bit lane with `(imm8 >> 2) & 1` / `(imm8 >> 5) & 1` lane-specific offset selection!)
+  - `vpsadbw` (`0F F6` → `_mm_sad_epu8`)
+- [ ] `vmpsadbw` (`0F3A 42 ib` → `_mm_mpsadbw_epu8` per 128-bit lane with `(imm8 >> 2) & 1` / `(imm8 >> 5) & 1` lane-specific offset selection!)
 
 ### M2.3 — Register-Count & Per-Element Variable Vector Shifts
 - [ ] **XMM-count vector shifts (`0F`, `VEX.256`)** — *crucial rule: shift count reads the full 64-bit integer in `src2.u64[0]` (even if `src2` is a `m128` memory operand, all 128 bits are read); counts `>= elem_bits` yield `0` for logical shifts or sign-fill for `vpsraw/d`*:
