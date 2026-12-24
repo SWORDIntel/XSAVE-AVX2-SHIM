@@ -132,6 +132,23 @@ static __m128i sse42_srl_lanes(uint8_t op, __m128i a, uint8_t imm) {
     return _mm_srli_epi64(a, imm);
 }
 
+/* _mm_alignr_epi8 needs a compile-time immediate; expand the 0..31 domain. */
+static __m128i alignr_var(__m128i x, __m128i y, unsigned n) {
+#define ALIGNCASE(c) case c: return _mm_alignr_epi8(x, y, c)
+    switch (n) {
+        ALIGNCASE(0);  ALIGNCASE(1);  ALIGNCASE(2);  ALIGNCASE(3);
+        ALIGNCASE(4);  ALIGNCASE(5);  ALIGNCASE(6);  ALIGNCASE(7);
+        ALIGNCASE(8);  ALIGNCASE(9);  ALIGNCASE(10); ALIGNCASE(11);
+        ALIGNCASE(12); ALIGNCASE(13); ALIGNCASE(14); ALIGNCASE(15);
+        ALIGNCASE(16); ALIGNCASE(17); ALIGNCASE(18); ALIGNCASE(19);
+        ALIGNCASE(20); ALIGNCASE(21); ALIGNCASE(22); ALIGNCASE(23);
+        ALIGNCASE(24); ALIGNCASE(25); ALIGNCASE(26); ALIGNCASE(27);
+        ALIGNCASE(28); ALIGNCASE(29); ALIGNCASE(30); ALIGNCASE(31);
+        default: return _mm_setzero_si128();
+    }
+#undef ALIGNCASE
+}
+
 static __m128i sse42_sra_lanes(uint8_t op, __m128i a, uint8_t imm) {
     if (op == 0x71) return _mm_srai_epi16(a, imm);
     return _mm_srai_epi32(a, imm);
@@ -537,6 +554,27 @@ static bool emu_avx2_sse42(v3_cpu_state_t *st, const v3_decoded_insn_t *ins) {
             return true;
         }
 
+        /* VPERMD (W0) / variable VPERMQ (W1): VEX.66.0F38.W0/W1 36 /r
+           dst = permute(data=rm, idx=vvvv) — full cross-lane dword/qword permute.
+           Emulated scalarly (no AVX2 ops required). */
+        if (ins->opcode == 0x36 && ins->pp == V3_PP_66) {
+            ymm256_t a = xsave_read_ymm(st, ins->vvvv);   /* indexes */
+            ymm256_t b, dst = { .lane = { _mm_setzero_si128(), _mm_setzero_si128() } };
+            size_t data_bytes = ins->vex_l ? 32u : 16u;
+            if (!load_vec_rm(st, ins, data_bytes, &b)) return false;   /* data */
+            if (ins->rex_w) {
+                for (unsigned i = 0; i < (ins->vex_l ? 4u : 2u); ++i)
+                    dst.u64[i] = b.u64[a.u64[i] & (ins->vex_l ? 3u : 1u)];
+            } else {
+                for (unsigned i = 0; i < (ins->vex_l ? 8u : 4u); ++i)
+                    dst.i32[i] = b.i32[a.i32[i] & (ins->vex_l ? 7u : 3u)];
+            }
+            xsave_write_ymm(st, ins->reg, dst, ins->vex_l);
+            st->rip += ins->length;
+            __atomic_fetch_add(&g_stat_avx2, 1, __ATOMIC_RELAXED);
+            return true;
+        }
+
         /* Unary ops (2-operand: dst = reg, src = rm; do NOT read VEX.vvvv): vpabsb/w/d */
         if (ins->opcode == 0x1C || ins->opcode == 0x1D || ins->opcode == 0x1E) {
             ymm256_t b, dst = { .lane = { _mm_setzero_si128(), _mm_setzero_si128() } };
@@ -593,6 +631,48 @@ static bool emu_avx2_sse42(v3_cpu_state_t *st, const v3_decoded_insn_t *ins) {
 
     /* Map 0F3A: Cross-lane AVX2 permutes & blends (vpermq 0x00, vpermpd 0x01, vpblendd 0x02, vperm2i128 0x46) */
     if (ins->map == V3_MAP_0F3A) {
+        /* VPALIGNR (0F3A 0F): dst = (vvvv : rm) >> imm8 bytes (256/128-bit).
+           SSSE3 palignr handles each 128-bit slice; cross-lane carry for
+           imm >= 16 is picked via the second slice's sources. */
+        if (ins->opcode == 0x0F && ins->pp == V3_PP_66) {
+            ymm256_t a = xsave_read_ymm(st, ins->vvvv);   /* high part */
+            ymm256_t b, dst;
+            size_t data_bytes = ins->vex_l ? 32u : 16u;
+            if (!load_vec_rm(st, ins, data_bytes, &b)) return false;
+            unsigned imm = ins->imm8 & (ins->vex_l ? 31u : 15u);
+            if (!ins->vex_l) {
+                dst.lane[0] = alignr_var(b.lane[0], a.lane[0], imm);
+                dst.lane[1] = _mm_setzero_si128();
+            } else if (imm < 16u) {
+                dst.lane[0] = alignr_var(a.lane[1], a.lane[0], imm);
+                dst.lane[1] = alignr_var(b.lane[0], a.lane[1], imm);
+            } else {
+                unsigned n2 = imm - 16u;
+                dst.lane[0] = alignr_var(b.lane[0], a.lane[1], n2);
+                dst.lane[1] = alignr_var(b.lane[1], b.lane[0], n2);
+            }
+            xsave_write_ymm(st, ins->reg, dst, ins->vex_l);
+            st->rip += ins->length;
+            __atomic_fetch_add(&g_stat_avx2, 1, __ATOMIC_RELAXED);
+            return true;
+        }
+        /* VPBLENDVB (0F3A 4C): dst = mask ? vvvv : rm, per byte; mask = YMM/XMM
+           selected by imm8>>4. SSE4.1 pblendvb covers each 128-bit lane. */
+        if (ins->opcode == 0x4C && ins->pp == V3_PP_66) {
+            unsigned mask_reg = (ins->imm8 >> 4) & 7u;
+            ymm256_t mask = xsave_read_ymm(st, mask_reg);
+            ymm256_t a = xsave_read_ymm(st, ins->vvvv);
+            ymm256_t b, dst;
+            size_t data_bytes = ins->vex_l ? 32u : 16u;
+            if (!load_vec_rm(st, ins, data_bytes, &b)) return false;
+            unsigned lanes = ins->vex_l ? 2u : 1u;
+            for (unsigned l = 0; l < lanes; ++l)
+                dst.lane[l] = _mm_blendv_epi8(b.lane[l], a.lane[l], mask.lane[l]);
+            xsave_write_ymm(st, ins->reg, dst, ins->vex_l);
+            st->rip += ins->length;
+            __atomic_fetch_add(&g_stat_avx2, 1, __ATOMIC_RELAXED);
+            return true;
+        }
         /* VPERMQ (0x00) / VPERMPD (0x01): VEX.256.66.0F3A.W1 00/01 /r ib */
         if ((ins->opcode == 0x00 || ins->opcode == 0x01) && ins->vex_l) {
             ymm256_t src, dst;
